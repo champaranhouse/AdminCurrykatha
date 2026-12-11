@@ -1,2 +1,2 @@
-# Admin.Currykatha
-Admin.Currykatha
+# AdminCurrykatha
+AdminCurrykatha
