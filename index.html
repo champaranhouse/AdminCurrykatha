@@ -148,6 +148,9 @@ const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const inr=n=>"₹"+Number(n||0).toLocaleString("en-IN");
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k)||"null")}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}},del(k){try{localStorage.removeItem(k)}catch(e){}}};
+const cget=k=>{const c=ls.get("ck:"+k);return c&&c.d||null};
+const cset=(k,d)=>ls.set("ck:"+k,{d,t:Date.now()});
+const cclear=()=>{try{Object.keys(localStorage).filter(k=>k.indexOf("ck:")===0).forEach(k=>localStorage.removeItem(k))}catch(e){}};
 let AUTH=ls.get("ckAdmin"), view="orders", mode=ls.get("ckAdminKnown")?"login":"signup", timer=null;
 $("siteLink").href=CUSTOMER_URL;
 
@@ -203,7 +206,7 @@ $("aOtp").addEventListener("input",e=>{e.target.value=e.target.value.replace(/\D
 [["aPhone","aSend"],["aName","aSend"],["aOtp","aVerify"]].forEach(p=>$(p[0]).addEventListener("keydown",e=>{if(e.key==="Enter")$(p[1]).click()}));
 function signOut(silent){
   if(!silent&&AUTH) api("adminLogout").catch(()=>{});
-  AUTH=null; ls.del("ckAdmin"); clearInterval(timer); O.known=null;O.loaded=false;O.orders=[];O.sig="";DASH=null; $("app").classList.add("hide"); $("auth").classList.remove("hide"); setMode("login");
+  AUTH=null; ls.del("ckAdmin"); cclear(); clearTimeout(timer); PREF=false; O.known=null;O.loaded=false;O.orders=[];O.sig="";DASH=null; $("app").classList.add("hide"); $("auth").classList.remove("hide"); setMode("login");
   if(silent) amsg("Please log in again.");
 }
 $("logout").onclick=()=>signOut(false);
@@ -211,7 +214,22 @@ $("logout").onclick=()=>signOut(false);
 /* ================= app shell ================= */
 function enter(){
   $("auth").classList.add("hide"); $("app").classList.remove("hide"); $("who").textContent=AUTH.name; syncHH();
-  audioUnlock(); go("orders"); pollOrders(); clearInterval(timer); timer=setInterval(pollOrders,8000);
+  audioUnlock(); loadOrdCache(); go("orders"); clearTimeout(timer); pollLoop();
+}
+/* poll one request at a time, pause while the tab is hidden */
+async function pollLoop(){
+  if(!AUTH) return;
+  if(!document.hidden){ await pollOrders(); if(!PREF) setTimeout(prefetch,800) }
+  clearTimeout(timer); timer=setTimeout(pollLoop,8000);
+}
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden&&AUTH){ clearTimeout(timer); pollLoop() } });
+/* warm the other tabs in the background (one at a time) so they open instantly */
+let PREF=false;
+async function prefetch(){
+  if(PREF||!AUTH||!O.loaded) return; PREF=true;
+  for(const j of [["dash:std","adminDash",{}],["menu","adminMenu"],["cpn","adminCoupons"],["rev","adminReviews"],["cust","adminCustomers"],["team","adminAdmins"]]){
+    if(!AUTH) return; const d=await load(j[1],j[2]); if(d&&d.ok) cset(j[0],d);
+  }
 }
 $("nav").onclick=e=>{const b=e.target.closest("button"); if(b) go(b.dataset.v)};
 function go(v){
@@ -258,6 +276,11 @@ const NEXT={"Placed":["Confirmed","Confirm order"],"Confirmed":["Being prepared"
 const O={orders:[],filter:"Placed",q:"",days:7,custom:false,range:null,so:"",wi:"",fac:{societies:[],wings:[]},known:null,more:null,sound:true,loaded:false,seq:0,sig:"",rt:0};
 function ago(ts){const m=Math.max(0,Math.round((Date.now()-ts)/60000)); return m<1?"just now":m<60?m+" min ago":m<1440?Math.floor(m/60)+" h ago":Math.floor(m/1440)+" d ago"}
 const same=(a,b)=>String(a).toLowerCase()===String(b).toLowerCase();
+function ordKey(){return JSON.stringify(ordParams())}
+function loadOrdCache(){
+  const c=cget("ord"); if(!c||c.k!==ordKey()||!c.orders) return;
+  O.orders=c.orders; O.fac=c.facets||O.fac; O.known=new Set(c.orders.map(o=>o.id)); O.loaded=true;
+}
 function ordParams(){return O.custom&&O.range?{from:O.range.from,to:O.range.to}:{days:O.days}}
 function busyUi(){const a=document.activeElement; return !!(a&&a.closest&&a.closest("main")&&(a.tagName==="SELECT"||(a.tagName==="INPUT"&&/^(date|month|number)$/.test(a.type))))}
 async function pollOrders(){
@@ -267,7 +290,7 @@ async function pollOrders(){
     const placed=d.orders.filter(o=>o.status==="Placed");
     if(O.known){const fresh=placed.filter(o=>!O.known.has(o.id)); if(fresh.length){beep(); toast("New order #"+fresh.map(o=>o.id).join(", #"))}}
     const sig=JSON.stringify([d.orders.map(o=>[o.id,o.status,o.total,o.coupon]),d.facets]), need=!O.loaded||sig!==O.sig||Date.now()-O.rt>60000;
-    O.known=new Set(d.orders.map(o=>o.id)); O.orders=d.orders; O.fac=d.facets||O.fac; O.loaded=true;
+    O.known=new Set(d.orders.map(o=>o.id)); O.orders=d.orders; O.fac=d.facets||O.fac; O.loaded=true; if(sig!==O.sig) cset("ord",{k:ordKey(),orders:d.orders,facets:d.facets});
     document.title=(placed.length?"("+placed.length+") ":"")+"CurryKatha Admin";
     $("liveTxt").textContent="Live · updated "+new Date().toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
     if(need&&view==="orders"&&!document.querySelector(".modal")&&!busyUi()){O.sig=sig;O.rt=Date.now();renderOrders()}
@@ -363,13 +386,14 @@ function beep(){ if(!O.sound||!AC) return; try{[0,.25].forEach(t=>{const o=AC.cr
 /* ================= dashboard ================= */
 let DASH=null, period="today", DR=null, dseq=0;
 async function loadDash(r){
-  const seq=++dseq;
-  if(!DASH) $("main").innerHTML='<div class="empty">Loading dashboard…</div>'; else $("main").style.opacity=".55";
+  const seq=++dseq, key="dash:"+(r?r.from+"_"+r.to:"std"), c=cget(key);
+  if(c){ DASH=c; DR=r||null; if(period==="custom"&&!c.periods.custom) period="today"; renderDash() }
+  else if(!DASH) $("main").innerHTML='<div class="empty">Loading dashboard…</div>'; else $("main").style.opacity=".55";
   const d=await load("adminDash",r?{from:r.from,to:r.to}:{});
   $("main").style.opacity="";
   if(view!=="dash"||seq!==dseq) return;
-  if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
-  DASH=d; DR=r||null; if(period==="custom"&&!d.periods.custom) period="today"; renderDash();
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset(key,d); DASH=d; DR=r||null; if(period==="custom"&&!d.periods.custom) period="today"; renderDash();
 }
 const fmtK=v=>v>=1000?Math.round(v/100)/10+"k":v;
 const bars=(items,fmt,skip)=>{const m=Math.max(1,...items.map(i=>i.v)),k=skip||1;return '<div class="bars">'+items.map((i,n)=>'<div class="bc"><div class="bv">'+(i.v?fmt(i.v):"")+'</div><div class="bw"><div class="bb" style="height:'+Math.round(i.v/m*100)+'%"></div></div><div class="bl">'+(n%k===0?i.l:"")+'</div></div>').join("")+'</div>'};
@@ -400,10 +424,10 @@ $("main").addEventListener("click",e=>{
 /* ================= coupons ================= */
 let CPN=[];
 async function loadCoupons(){
-  $("main").innerHTML='<div class="empty">Loading coupons…</div>';
+  const c=cget("cpn"); if(c){CPN=c.coupons; renderCoupons()} else $("main").innerHTML='<div class="empty">Loading coupons…</div>';
   const d=await load("adminCoupons"); if(view!=="coupons") return;
-  if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
-  CPN=d.coupons; renderCoupons();
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset("cpn",d); CPN=d.coupons; renderCoupons();
 }
 const cpnOff=c=>c.type==="Flat"?inr(c.value)+" off":c.value+"% off"+(c.max?" (up to "+inr(c.max)+")":"");
 function cpnState(c){const t=ymd(new Date());
@@ -447,24 +471,25 @@ function couponForm(c){
     g("cs").disabled=true; err("");
     const d=await load("adminCouponSave",{coupon:{oldCode:n?"":c.code,code,desc:g("cd").value.trim(),type,value,min:+g("cmin").value||0,max:type==="Percent"?(+g("cmax").value||0):0,from,to,limit:+g("cl").value||0,perUser:+g("cpu").value||0,active:g("ca").checked,audience:g("cau").value}});
     g("cs").disabled=false; if(!d.ok) return err(d.error||"Could not save.");
-    CPN=d.coupons; close(); if(view==="coupons") renderCoupons(); toast("Coupon saved.");
+    CPN=d.coupons; cset("cpn",{ok:true,coupons:CPN}); close(); if(view==="coupons") renderCoupons(); toast("Coupon saved.");
   };
-  const del=g("cdel"); if(del) del.onclick=async()=>{ if(!confirm("Delete coupon "+c.code+"? Past orders keep their discount.")) return; const d=await load("adminCouponDelete",{code:c.code}); if(d.ok){CPN=d.coupons;close();if(view==="coupons")renderCoupons();toast("Deleted.")} else g("cm").textContent=d.error||"Could not delete." };
+  const del=g("cdel"); if(del) del.onclick=async()=>{ if(!confirm("Delete coupon "+c.code+"? Past orders keep their discount.")) return; const d=await load("adminCouponDelete",{code:c.code}); if(d.ok){CPN=d.coupons;cset("cpn",{ok:true,coupons:CPN});close();if(view==="coupons")renderCoupons();toast("Deleted.")} else g("cm").textContent=d.error||"Could not delete." };
 }
 $("main").addEventListener("click",e=>{ if(view!=="coupons") return; if(e.target.id==="cadd") return couponForm(); const b=e.target.closest("[data-cedit]"); if(b) couponForm(CPN.find(x=>x.code===b.dataset.cedit)); });
 $("main").addEventListener("change",async e=>{
   if(view!=="coupons"||!e.target.dataset.cav) return;
   const code=e.target.dataset.cav, on=e.target.checked, c=CPN.find(x=>x.code===code), box=e.target; box.disabled=true;
   const d=await load("adminCouponToggle",{code,active:on}); box.disabled=false;
-  if(d.ok){c.active=on; toast(code+(on?" is active":" is switched off")); if(view==="coupons") renderCoupons()} else {box.checked=!on; toast(d.error||"Could not update.")}
+  if(d.ok){c.active=on; cset("cpn",{ok:true,coupons:CPN}); toast(code+(on?" is active":" is switched off")); if(view==="coupons") renderCoupons()} else {box.checked=!on; toast(d.error||"Could not update.")}
 });
 
 /* ================= menu ================= */
 let MENU=null;
 async function loadMenu(){
-  $("main").innerHTML='<div class="empty">Loading menu…</div>';
-  const d=await load("adminMenu"); if(view!=="menu") return; if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
-  MENU=d; renderMenu();
+  const c=cget("menu"); if(c){MENU=c; renderMenu()} else $("main").innerHTML='<div class="empty">Loading menu…</div>';
+  const d=await load("adminMenu"); if(view!=="menu") return;
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset("menu",d); MENU=d; renderMenu();
 }
 function renderMenu(){
   const q=($("mq")?$("mq").value:"").toLowerCase();
@@ -481,25 +506,26 @@ function dishForm(i){
   m.querySelector("#fs").onclick=async()=>{
     const item={oldName:n?"":i.name,cat:m.querySelector("#fc").value,name:m.querySelector("#fn").value.trim(),desc:m.querySelector("#fd").value.trim(),veg:m.querySelector("#fv").value==="1",price:+m.querySelector("#fp").value,avail:m.querySelector("#fa").checked};
     const d=await load("adminMenuSave",{item}); if(!d.ok) return m.querySelector("#fm").textContent=d.error;
-    MENU=d; close(); renderMenu(); toast("Saved.");
+    MENU=d; cset("menu",d); close(); renderMenu(); toast("Saved.");
   };
-  const del=m.querySelector("#fdel"); if(del) del.onclick=async()=>{ if(!confirm("Delete "+i.name+" from the menu?")) return; const d=await load("adminMenuDelete",{name:i.name}); if(d.ok){MENU=d;close();renderMenu();toast("Deleted.")} };
+  const del=m.querySelector("#fdel"); if(del) del.onclick=async()=>{ if(!confirm("Delete "+i.name+" from the menu?")) return; const d=await load("adminMenuDelete",{name:i.name}); if(d.ok){MENU=d;cset("menu",d);close();renderMenu();toast("Deleted.")} };
 }
 $("main").addEventListener("click",e=>{ if(view!=="menu") return; if(e.target.id==="madd") dishForm(); const b=e.target.closest("[data-edit]"); if(b) dishForm(MENU.items.find(x=>x.name===b.dataset.edit)); });
 $("main").addEventListener("change",async e=>{
   if(view!=="menu"||!e.target.dataset.av) return;
   const name=e.target.dataset.av, on=e.target.checked, it=MENU.items.find(x=>x.name===name);
   const d=await load("adminMenuToggle",{name,avail:on});
-  if(d.ok){it.avail=on;toast(name+(on?" is available":" is now unavailable"))} else {e.target.checked=!on;toast(d.error||"Could not update.")}
+  if(d.ok){it.avail=on;cset("menu",MENU);toast(name+(on?" is available":" is now unavailable"))} else {e.target.checked=!on;toast(d.error||"Could not update.")}
 });
 $("main").addEventListener("input",e=>{ if(view==="menu"&&e.target.id==="mq") renderMenu() });
 
 /* ================= customers, reviews, team ================= */
 let CUST=[];
 async function loadCust(){
-  $("main").innerHTML='<div class="empty">Loading customers…</div>';
-  const d=await load("adminCustomers"); if(view!=="cust") return; if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
-  CUST=d.customers; renderCust();
+  const c=cget("cust"); if(c){CUST=c.customers; renderCust()} else $("main").innerHTML='<div class="empty">Loading customers…</div>';
+  const d=await load("adminCustomers"); if(view!=="cust") return;
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset("cust",d); CUST=d.customers; renderCust();
 }
 function renderCust(){
   const q=($("cq")?$("cq").value:"").toLowerCase(), list=CUST.filter(c=>!q||(c.name+" "+c.phone).toLowerCase().includes(q));
@@ -508,15 +534,20 @@ function renderCust(){
 }
 $("main").addEventListener("input",e=>{ if(view==="cust"&&e.target.id==="cq") renderCust() });
 async function loadRev(){
-  $("main").innerHTML='<div class="empty">Loading reviews…</div>';
-  const d=await load("adminReviews"); if(view!=="rev") return; if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
+  const c=cget("rev"); if(c) drawRev(c); else $("main").innerHTML='<div class="empty">Loading reviews…</div>';
+  const d=await load("adminReviews"); if(view!=="rev") return;
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset("rev",d); drawRev(d);
+}
+function drawRev(d){
   const st=n=>'<span class="stars">'+"★".repeat(n)+"☆".repeat(5-n)+'</span>';
   $("main").innerHTML='<h2>Reviews</h2><div class="two"><div class="card"><h3>Dish ratings</h3>'+(d.dishes.length?d.dishes.map(x=>'<div class="row"><div class="g"><b>'+esc(x.name)+'</b></div><div><b>'+x.avg+'</b> '+st(Math.round(x.avg))+' <span class="s">('+x.count+')</span></div></div>').join(""):'<div class="hint">No ratings yet.</div>')+'</div><div class="card"><h3>Recent reviews and comments</h3>'+(d.reviews.length?d.reviews.map(r=>'<div class="row"><div class="g"><b>'+esc(r.name)+'</b> · order #'+r.order+' · <span class="s">'+esc(r.time)+'</span><div>'+(r.dish?esc(r.dish)+' '+st(r.stars):'<i>Comment on the order</i>')+'</div>'+(r.comment?'<div class="note" style="margin:6px 0 0">'+esc(r.comment)+'</div>':"")+'</div></div>').join(""):'<div class="hint">Nothing yet.</div>')+'</div></div>';
 }
 async function loadTeam(){
-  $("main").innerHTML='<div class="empty">Loading…</div>';
-  const d=await load("adminAdmins"); if(view!=="team") return; if(!d.ok) return $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>';
-  drawTeam(d.admins);
+  const c=cget("team"); if(c) drawTeam(c.admins); else $("main").innerHTML='<div class="empty">Loading…</div>';
+  const d=await load("adminAdmins"); if(view!=="team") return;
+  if(!d.ok){ if(!c) $("main").innerHTML='<div class="empty">'+esc(d.error)+'</div>'; return }
+  cset("team",d); drawTeam(d.admins);
 }
 function drawTeam(list){
   $("main").innerHTML='<h2>Team</h2><div class="card">'+list.map(a=>'<div class="row"><div class="g"><b>'+esc(a.name)+'</b>'+(a.phone===AUTH.phone?' <span class="chip">You</span>':'')+'<div class="s">'+esc(a.phone)+' · added '+esc(a.created)+'</div></div>'+(a.phone===AUTH.phone?'':'<button class="btn bad" data-rm="'+esc(a.phone)+'">Remove</button>')+'</div>').join("")+'</div><p class="hint">To add another admin, log out and choose <b>Add admin</b> on the first page. The owner receives the approval code on 9423311908.</p>';
@@ -524,11 +555,11 @@ function drawTeam(list){
 $("main").addEventListener("click",async e=>{
   const b=e.target.closest("[data-rm]"); if(view!=="team"||!b) return;
   if(!confirm("Remove this admin? They will be logged out within a few minutes.")) return;
-  const d=await load("adminRemove",{target:b.dataset.rm}); if(d.ok) drawTeam(d.admins); else toast(d.error);
+  const d=await load("adminRemove",{target:b.dataset.rm}); if(d.ok){ cset("team",d); drawTeam(d.admins) } else toast(d.error);
 });
 
 /* ================= start ================= */
-if(AUTH&&AUTH.token){ $("auth").classList.add("hide"); api("adminMe").then(d=>{ if(d.ok){AUTH.name=d.admin.name; enter()} else $("auth").classList.remove("hide") }).catch(()=>{ enter() }) }
+if(AUTH&&AUTH.token){ enter() }
 </script>
 </body>
 </html>
