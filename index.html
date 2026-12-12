@@ -141,7 +141,7 @@ h2{font-size:20px;margin-bottom:12px}
 
 <script>
 // ===== SETTINGS =====
-const API="https://script.google.com/macros/s/AKfycbyLG6eQL4soz_gnF35ZqMDClck5dizanmLZr9U81zM60Q5yTwjG55O-b6coQ3Bvdfq5fg/exec";                              // your Apps Script web app URL (same one the customer site uses)
+const API="https://api.currykatha.workers.dev";                              // your Apps Script web app URL (same one the customer site uses)
 const CUSTOMER_URL="https://currykatha.pages.dev";
 // ====================
 const $=id=>document.getElementById(id);
@@ -217,10 +217,19 @@ function enter(){
   audioUnlock(); loadOrdCache(); go("orders"); clearTimeout(timer); pollLoop();
 }
 /* poll one request at a time, pause while the tab is hidden */
+let VER=null, lastFull=0;
+function refreshView(){ if(view==="orders"||document.querySelector(".modal")||busyUi()) return; go(view) }
 async function pollLoop(){
   if(!AUTH) return;
-  if(!document.hidden){ await pollOrders(); if(!PREF) setTimeout(prefetch,800) }
-  clearTimeout(timer); timer=setTimeout(pollLoop,8000);
+  if(!document.hidden){
+    let changed=true;
+    try{
+      const d=await (await fetch(API+"?action=ver&t="+Date.now(),{cache:"no-store"})).json();
+      if(typeof d.v==="number"){ changed=d.v!==VER||Date.now()-lastFull>30000; VER=d.v; $("liveTxt").textContent="Live · "+new Date().toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit",second:"2-digit"}) }
+    }catch(e){ $("liveTxt").textContent="Offline - retrying…"; changed=false }
+    if(changed){ lastFull=Date.now(); await pollOrders(); refreshView(); if(!PREF) setTimeout(prefetch,800) }
+  }
+  clearTimeout(timer); timer=setTimeout(pollLoop,1000);
 }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden&&AUTH){ clearTimeout(timer); pollLoop() } });
 /* warm the other tabs in the background (one at a time) so they open instantly */
@@ -513,9 +522,10 @@ function dishForm(i){
 $("main").addEventListener("click",e=>{ if(view!=="menu") return; if(e.target.id==="madd") dishForm(); const b=e.target.closest("[data-edit]"); if(b) dishForm(MENU.items.find(x=>x.name===b.dataset.edit)); });
 $("main").addEventListener("change",async e=>{
   if(view!=="menu"||!e.target.dataset.av) return;
-  const name=e.target.dataset.av, on=e.target.checked, it=MENU.items.find(x=>x.name===name);
+  const name=e.target.dataset.av, on=e.target.checked, it=MENU.items.find(x=>x.name===name), box=e.target;
+  it.avail=on; cset("menu",MENU); toast(name+(on?" is available":" is now unavailable"));   // instant: do not wait for the server
   const d=await load("adminMenuToggle",{name,avail:on});
-  if(d.ok){it.avail=on;cset("menu",MENU);toast(name+(on?" is available":" is now unavailable"))} else {e.target.checked=!on;toast(d.error||"Could not update.")}
+  if(!d.ok){ it.avail=!on; cset("menu",MENU); if(view==="menu") box.checked=!on; toast((d.error||"Could not update")+" - change undone.") }
 });
 $("main").addEventListener("input",e=>{ if(view==="menu"&&e.target.id==="mq") renderMenu() });
 
